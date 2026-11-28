@@ -8,5 +8,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: npm install
       - run: npm test
-      - run: node --check app.js && node --check sw.js
+      - run: node --check app.js && node --check sw.js && node --check server.js
