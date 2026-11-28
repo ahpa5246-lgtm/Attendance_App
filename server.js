@@ -1,0 +1,28 @@
+import express from 'express';
+import {DatabaseSync} from 'node:sqlite';
+import {randomBytes,scryptSync,timingSafeEqual,createHmac} from 'node:crypto';
+import {resolve} from 'node:path';
+import {key,validRecord,assess} from './core.js';
+const db=new DatabaseSync(process.env.DB_PATH||'attendance.db');
+db.exec('CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT,role TEXT,salt TEXT,hash TEXT);CREATE TABLE IF NOT EXISTS auth(token TEXT PRIMARY KEY,id TEXT,expires INTEGER);CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,owner TEXT,data TEXT);CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,owner TEXT,data TEXT);');
+const app=express();app.use(express.json({limit:'256kb'}));
+const secret=process.env.ATTENDANCE_SECRET;if(!secret||secret.length<32)throw Error('ATTENDANCE_SECRET must contain at least 32 characters');
+const hash=(p,s)=>scryptSync(p,s,64).toString('hex');
+function add(id,name,role,password){const salt=randomBytes(16).toString('hex');db.prepare('INSERT OR IGNORE INTO users VALUES(?,?,?,?,?)').run(id,name,role,salt,hash(password,salt));}
+if(process.env.TEACHER_PASSWORD)add('teacher','الدكتور','teacher',process.env.TEACHER_PASSWORD);
+const tokenHash=t=>createHmac('sha256',secret).update(t).digest('hex');
+const auth=(req,res,next)=>{const t=req.headers.authorization?.replace(/^Bearer /,'');const u=t&&db.prepare('SELECT users.id,name,role FROM auth JOIN users ON auth.id=users.id WHERE token=? AND expires>?').get(tokenHash(t),Date.now());if(!u)return res.sendStatus(401);req.user=u;next();};
+const teacher=(req,res,next)=>req.user.role==='teacher'?next():res.sendStatus(403);
+const attempts=new Map();
+app.post('/api/login',(req,res)=>{const ip=req.ip,now=Date.now(),a=attempts.get(ip)||{n:0,end:now+60000};if(now>a.end){a.n=0;a.end=now+60000;}a.n++;attempts.set(ip,a);if(a.n>15)return res.sendStatus(429);const {id,password}=req.body||{};if(typeof id!=='string'||typeof password!=='string'||password.length>256)return res.sendStatus(400);const u=db.prepare('SELECT * FROM users WHERE id=?').get(id);if(!u||!timingSafeEqual(Buffer.from(u.hash,'hex'),Buffer.from(hash(password,u.salt),'hex')))return res.sendStatus(401);const t=randomBytes(32).toString('hex');db.prepare('INSERT INTO auth VALUES(?,?,?)').run(tokenHash(t),id,now+7*86400000);res.json({token:t,id:u.id,name:u.name,role:u.role});});
+app.post('/api/students',auth,teacher,(req,res)=>{const {id,name,password}=req.body||{};if(typeof id!=='string'||!id.trim()||id.length>40||typeof name!=='string'||!name.trim()||name.length>100||typeof password!=='string'||password.length<10||password.length>256)return res.sendStatus(400);if(db.prepare('SELECT id FROM users WHERE id=?').get(id))return res.sendStatus(409);add(id,name,'student',password);res.sendStatus(201);});
+app.post('/api/sessions',auth,teacher,(req,res)=>{const s=req.body;if(!s||typeof s.id!=='string'||typeof s.course!=='string'||!Number.isFinite(s.start)||!Number.isFinite(s.end)||s.end<s.start||s.end-s.start>3600000)return res.sendStatus(400);const old=db.prepare('SELECT owner FROM sessions WHERE id=?').get(s.id);if(old&&old.owner!==req.user.id)return res.sendStatus(403);db.prepare('INSERT INTO sessions VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(s.id,req.user.id,JSON.stringify(s));res.sendStatus(200);});
+app.post('/api/records',auth,(req,res)=>{if(req.user.role!=='student')return res.sendStatus(403);const r={...req.body,studentId:req.user.id,name:req.user.name};if(!validRecord(r))return res.sendStatus(400);const row=db.prepare('SELECT * FROM sessions WHERE id=?').get(r.sessionId);if(!row)return res.sendStatus(409);const s=JSON.parse(row.data);if(r.time<s.start||r.time>s.end)return res.sendStatus(422);const data={...r,receivedAt:Date.now(),decision:'قيد المراجعة',locationAssessment:assess(r,s)};db.prepare('INSERT OR IGNORE INTO records VALUES(?,?,?)').run(key(r),row.owner,JSON.stringify(data));res.json({received:true});});
+app.get('/api/records',auth,teacher,(req,res)=>res.json(db.prepare('SELECT data FROM records WHERE owner=?').all(req.user.id).map(r=>JSON.parse(r.data))));
+app.post('/api/review',auth,teacher,(req,res)=>{const {id,decision}=req.body;if(!['معتمد','مرفوض','قيد المراجعة'].includes(decision))return res.sendStatus(400);const row=db.prepare('SELECT data FROM records WHERE id=? AND owner=?').get(id,req.user.id);if(!row)return res.sendStatus(404);const r=JSON.parse(row.data);r.decision=decision;db.prepare('UPDATE records SET data=? WHERE id=? AND owner=?').run(JSON.stringify(r),id,req.user.id);res.sendStatus(200);});
+for(const file of ['index.html','style.css','app.js','core.js','sw.js','manifest.json','icon.svg','sync.js'])app.get('/'+file,(req,res)=>res.sendFile(resolve(file)));
+app.get('/',(req,res)=>res.sendFile(resolve('index.html')));
+app.use('/vendor',express.static(resolve('node_modules/@zxing/library/umd'),{index:false}));
+app.use('/qr',express.static(resolve('node_modules/qrcode/build'),{index:false}));
+app.use('/excel',express.static(resolve('node_modules/xlsx/dist'),{index:false}));
+app.listen(Number(process.env.PORT)||8000);
