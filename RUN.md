@@ -1,0 +1,3 @@
+# تشغيل حاضر
+
+Run `python -m http.server 8000` from this branch, open http://localhost:8000. For phones deploy on HTTPS (e.g. GitHub Pages). Open once online and allow service worker installation before going offline. Teacher creates session, shares long encoded token; student saves record, exports JSON and transfers it to teacher later. Teacher imports JSON, reviews, exports CSV. No server, authentication, QR camera, automatic sync or cryptographic verification yet. GPS and timestamps can be forged; never treat these as proof. Avoid real student data until authentication and secure synchronization are implemented. Tests: npm test. No external dependencies or reused third-party code in this prototype.
